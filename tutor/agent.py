@@ -126,8 +126,20 @@ def parse_action(reply: str, tool_names: list[str]) -> tuple[Action | None, str 
       5. Return (Action(thought, tool, args), None); thought defaults to "".
     The error messages matter: the agent sends them back to the model so it can fix its reply.
     """
-    # TODO (Task 5)
-    raise NotImplementedError("Task 5: parse_action")
+    start, end = reply.find("{"), reply.rfind("}")
+    if start < 0 or end < start:
+        return None, "I could not find a JSON object in your reply."
+    try:
+        data = json.loads(reply[start:end+1])
+    except ValueError as exc:
+        return None, f"Your JSON is not valid: {exc}"
+    tool = data.get("tool")
+    if tool != "finish" and tool not in tool_names:
+        return None, f"Unknown tool {tool!r}. Use one of: {', '.join(tool_names)}, finish"
+    args = data.get("args", {})
+    if not isinstance(args, dict):
+        return None, "args must be a JSON object, like {}"
+    return Action(data.get("thought", ""), tool, args), None
 
 
 # ----------------------------------------------------------------------------
@@ -176,8 +188,51 @@ def run_agent(ctx: Context, chat: Callable[[list[dict]], str] | None,
     Then result.found_bug = any(r.failed for r in result.evidence), result.transcript = messages,
     and return result.
     """
-    # TODO (Task 5)
-    raise NotImplementedError("Task 5: run_agent")
+    result = AgentResult()
+    if not ctx.logic_testable:
+        return result
+    messages = build_messages(ctx, tools)
+    result.transcript = messages
+
+    def record(name, args):
+        evidence = call_tool(tools, name, args, ctx)
+        result.tools_used.append(name)
+        result.evidence.append(evidence)
+        messages.append({"role": "user", "content": "Result: " + evidence.text})
+
+    for _ in range(max_steps):
+        if chat is None:
+            break
+        reply = chat(messages)
+        result.steps += 1
+        messages.append({"role": "assistant", "content": reply})
+        action, error = parse_action(reply, list(tools))
+        if error:
+            if result.retries:
+                break
+            result.retries += 1
+            messages.append({"role": "user", "content":
+                             f"Your reply could not be read: {error} Reply with one JSON object only."})
+            continue
+        if action.tool != "finish":
+            record(action.tool, action.args)
+            continue
+        found = bool(action.args.get("found_bug"))
+        if found and not any(item.failed for item in result.evidence):
+            messages.append({"role": "user", "content": NO_EVIDENCE})
+            continue
+        result.found_bug = found
+        result.question = action.args.get("question")
+        return result
+
+    result.used_fallback = True
+    for name in fallback_plan(ctx):
+        if any(item.failed for item in result.evidence):
+            break
+        if name in tools and name not in result.tools_used:
+            record(name, {})
+    result.found_bug = any(item.failed for item in result.evidence)
+    return result
 
 
 # ----------------------------------------------------------------------------
@@ -201,9 +256,26 @@ def evidence_query(ctx: Context, evidence: list[ToolResult]) -> str:
     If nothing failed, add the student's question instead.
     Return all the parts joined with spaces.
     """
-    # OPTIONAL (Task 5, no marks): the line below is a stand-in so the tutor still runs.
-    # Replace it with your own code if you want to go further.
-    return (ctx.problem.title + " " if ctx.problem else "") + ctx.question
+    parts = [ctx.problem.title] if ctx.problem else []
+    failure = next((r for r in evidence if r.failed), None)
+    if failure is None:
+        parts.append(ctx.question)
+    else:
+        text = failure.text.lower()
+        data = failure.data
+        if "overflow" in text:
+            parts.append("integer overflow long long")
+        if "indexerror" in text or "out of range" in text:
+            parts.append("index out of range empty edge case")
+        numbers = numbers_in(data.get("case"))
+        if numbers and max(numbers) < 0:
+            parts.append("negative numbers")
+        if "growth" in data:
+            if data.get("stopped_at") is not None and data.get("slope") is None:
+                parts.append("recursion memoization dynamic programming")
+            else:
+                parts.append(f"faster algorithm {data.get('needed', '')}")
+    return " ".join(parts)
 
 
 def numbers_in(case) -> list[int]:
@@ -234,9 +306,27 @@ def question_is_safe(question: str | None) -> bool:
       - its lowercase version contains any of FIX_WORDS (telling the fix gives it away)
     Otherwise True.
     """
-    # OPTIONAL (Task 5, no marks): the line below is a stand-in so the tutor still runs.
-    # Replace it with your own code if you want to go further.
-    return False
+    if not isinstance(question, str):
+        return False
+    text = question.strip()
+    if not text.endswith("?") or len(text) > 300:
+        return False
+    # A concrete input condition is useful. A proposed assignment is a fix.
+    scan = re.sub(r"\b(when|if|for)\s+\w+\s*=\s*-?\d+\b", "input", text, flags=re.I)
+    if any(sign in scan for sign in CODE_SIGNS):
+        return False
+    lower = scan.lower()
+    if any(word in lower for word in FIX_WORDS if word != "change "):
+        return False
+    suggestions = (
+        r"\bchange\s+(?!if\b|when\b|as\b|with\b)",
+        r"\b(?:long long|int64_t|bisect_\w+|lower_bound|upper_bound)\b",
+        r"\b(?:try|tried|consider)\s+(?:adding|removing|using|switching|setting)\b",
+        r"\b(?:len|range|sorted|max|min)\s*\(",
+        r"\b(?:started|began)\s+(?:at|where|from)\b",
+        r"\w+\s*(?:==|!=|<=|>=|(?<![<>=!])=(?!=))\s*\S+",
+    )
+    return not any(re.search(pattern, lower) for pattern in suggestions)
 
 
 def template_question(evidence: list[ToolResult]) -> str:
@@ -277,8 +367,24 @@ def compose_reply(ctx: Context, evidence: list[ToolResult], question: str | None
     3. The notes (if notes is not empty): "\\n\\nTo read: " + "; ".join(f"{t} > {s}" for t, s in notes)
     Never include corrected code.
     """
-    # TODO (Task 5)
-    raise NotImplementedError("Task 5: compose_reply")
+    failure = next((item for item in evidence if item.failed), None)
+    if not ctx.logic_testable:
+        text = ("I could not run your code until the syntax errors below are fixed, "
+                "so I could not check the logic yet.")
+    elif failure:
+        hint = question if question_is_safe(question) else template_question(evidence)
+        text = f"What I found:\n{failure.summary}\n\nA question to think about:\n{hint}"
+    else:
+        details = " ".join(r.summary for r in evidence if r.failed is False)
+        text = "I could not find a problem: " + (details or "the checks I ran found nothing wrong.")
+        text += " That is evidence, not proof."
+    if ctx.syntax_issues:
+        text += "\n\nSyntax fixes (separate from the logic above):"
+        for issue in ctx.syntax_issues:
+            text += f"\n- line {issue.line}: {issue.message}"
+    if notes:
+        text += "\n\nTo read: " + "; ".join(f"{title} > {section}" for title, section in notes)
+    return text
 
 
 # ----------------------------------------------------------------------------
