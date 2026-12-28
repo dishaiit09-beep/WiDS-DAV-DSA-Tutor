@@ -93,8 +93,17 @@ def stress_test(code: str, language: str, brute: str, gen, n_tests: int = MAX_TE
       5. If cex is not None: set cex.tests_run = t + 1 and return it.
     If every test passes, return None. (That is evidence the code is right, not proof.)
     """
-    # TODO (Task 3)
-    raise NotImplementedError("Task 3: stress_test")
+    rng = random.Random(seed)
+    deadline = time.perf_counter() + time_budget
+    for t in range(n_tests):
+        if time.perf_counter() > deadline:
+            break
+        case = gen.generate(rng, 1 + t * max_n // n_tests)
+        failure = check_case(code, language, brute, gen, case, time_limit)
+        if failure is not None:
+            failure.tests_run = t + 1
+            return failure
+    return None
 
 
 # ----------------------------------------------------------------------------
@@ -150,8 +159,19 @@ def shrink(case, still_fails: Callable[[object], bool], max_tries: int = 2000):
     `still_fails` is a function you are given: it runs the student and the brute force on the
     candidate and says whether the student is still wrong.
     """
-    # TODO (Task 3)
-    raise NotImplementedError("Task 3: shrink")
+    steps = tries = 0
+    while tries < max_tries:
+        for candidate in shrink_candidates(case):
+            if tries >= max_tries:
+                return case, steps
+            tries += 1
+            if still_fails(candidate):
+                case = candidate
+                steps += 1
+                break
+        else:
+            break
+    return case, steps
 
 
 def case_size(case) -> int:
@@ -181,8 +201,16 @@ def big_values_test(code: str, language: str, brute: str, gen, n_tests: int = 12
                                cex.found_by = "big values", and return it
       return None
     """
-    # OPTIONAL (Task 3, no marks): the line below is a stand-in so the tutor still runs.
-    # Replace it with your own code if you want to go further.
+    if not hasattr(gen, "generate_big"):
+        return None
+    rng = random.Random(seed)
+    for t in range(n_tests):
+        case = gen.generate_big(rng, 1 + t % max_n)
+        failure = check_case(code, language, brute, gen, case, time_limit)
+        if failure:
+            failure.tests_run = t + 1
+            failure.found_by = "big values"
+            return failure
     return None
 
 
@@ -254,9 +282,16 @@ def accept_brute(brute: str, problem) -> tuple[bool, str]:
     Why so strict? A wrong brute force makes the tutor tell a CORRECT student they have a bug.
     That is the worst thing a tutor can do.
     """
-    # OPTIONAL (Task 3, no marks): the line below is a stand-in so the tutor still runs.
-    # Replace it with your own code if you want to go further.
-    return False, "accept_brute is optional and not written yet, so a model-written brute force is not used"
+    if not problem.samples:
+        return False, "no sample tests to check the brute force with"
+    for i, sample in enumerate(problem.samples, 1):
+        result = run_code(brute, "python", sample["input"], time_limit=10)
+        if not result.ok:
+            return False, f"sample {i}: the brute force ended with {result.verdict}"
+        if not outputs_match(result.stdout, sample["output"]):
+            return False, (f"sample {i}: expected {sample['output'].strip()!r}, "
+                           f"the brute force printed {result.stdout.strip()!r}")
+    return True, "ok"
 
 
 def get_brute(problem, writer: Callable = llm_write_brute, attempts: int = 2) -> str:
