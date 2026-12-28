@@ -27,8 +27,7 @@ def route(doubt: str, code: str | None) -> str:
     """"code" if code is given and is not empty after .strip(), otherwise "concept".
     (The doubt's words don't matter: "my code is slow" without code is still a concept doubt,
     because there is nothing to run.)"""
-    # TODO (Midterm)
-    raise NotImplementedError("Midterm: route")
+    return "code" if code and code.strip() else "concept"
 
 
 # ----------------------------------------------------------------------------
@@ -39,8 +38,7 @@ CPP_SIGNS = ("#include", "int main", "std::", "using namespace", "cout", "cin >>
 
 def guess_language(code: str) -> str:
     """"cpp" if the code contains any of CPP_SIGNS, otherwise "python"."""
-    # TODO (Midterm)
-    raise NotImplementedError("Midterm: guess_language")
+    return "cpp" if any(sign in code for sign in CPP_SIGNS) else "python"
 
 
 # ----------------------------------------------------------------------------
@@ -65,8 +63,16 @@ def answer(doubt: str, code: str | None = None, language: str | None = None, pro
         no hits -> return NOTHING_FOUND
         otherwise NO_MODEL_CONCEPT + one line per hit: f"\\n- {chunk.title} > {chunk.section}"
     """
-    # TODO (Midterm)
-    raise NotImplementedError("Midterm: answer")
+    if route(doubt, code) == "code":
+        return solve(doubt, code, language or guess_language(code), problem, None, chat).reply
+    if chat is not None:
+        result = rag(doubt)
+        sources = "".join(f"\n[S{s['n']}] {s['doc']} > {s['section']}" for s in result["sources"])
+        return result["answer"] + "\n\nSources:" + sources
+    hits = search(doubt, 3)
+    if not hits:
+        return NOTHING_FOUND
+    return NO_MODEL_CONCEPT + "".join(f"\n- {c.title} > {c.section}" for c, _ in hits)
 
 
 # ----------------------------------------------------------------------------
