@@ -10,6 +10,14 @@ import time
 from tutor import config
 
 _client = None
+LOG = []
+
+
+def summary():
+    count = len(LOG)
+    elapsed = sum(row["seconds"] for row in LOG)
+    tokens = sum(row["prompt_tokens"] + row["completion_tokens"] for row in LOG)
+    print(f"{count} calls, average {elapsed / max(1, count):.3f}s, {tokens} tokens")
 
 
 def get_client():
@@ -23,7 +31,7 @@ def get_client():
                 "LLM_API_KEY is not set. Copy .env.example to .env and fill it in "
                 "(see setup/setup_guide.md)."
             )
-        _client = OpenAI(base_url=config.LLM_BASE_URL, api_key=config.LLM_API_KEY or "ollama")
+        _client = OpenAI(base_url=config.LLM_BASE_URL, api_key=config.LLM_API_KEY or "ollama", max_retries=0)
     return _client
 
 
@@ -33,16 +41,28 @@ def chat(messages: list[dict], model: str | None = None, temperature: float = 0.
 
     messages: e.g. [{"role": "system", "content": "..."}, {"role": "user", "content": "..."}]
     """
-    # TODO (Task 0, Level 1)
-    # 1. client = get_client()
-    # 2. call client.chat.completions.create(model=..., messages=..., temperature=..., max_tokens=...)
-    # 3. return the text of the reply: response.choices[0].message.content (use "" if it is None)
-    # Bonus: free tiers sometimes refuse with a "rate limit" error. Wrap the call in a loop that
-    #        retries `retries` times, waiting a few seconds (time.sleep) between attempts.
     model = model or config.LLM_MODEL
     if not model:
         raise RuntimeError("LLM_MODEL is not set in your .env")
-    raise NotImplementedError("Task 0: implement chat()")
+    from openai import RateLimitError, APIConnectionError, InternalServerError
+
+    client = get_client()
+    start = time.perf_counter()
+    for attempt in range(max(0, retries) + 1):
+        try:
+            response = client.chat.completions.create(
+                model=model, messages=messages, temperature=temperature, max_tokens=max_tokens
+            )
+            break
+        except (RateLimitError, APIConnectionError, InternalServerError):
+            if attempt >= retries:
+                raise
+            time.sleep(min(2 ** attempt, 30))
+    usage = getattr(response, "usage", None)
+    LOG.append({"model": model, "seconds": time.perf_counter() - start,
+                "prompt_tokens": getattr(usage, "prompt_tokens", 0) or 0,
+                "completion_tokens": getattr(usage, "completion_tokens", 0) or 0})
+    return response.choices[0].message.content or ""
 
 
 def ask(question: str, system: str = "You are a helpful tutor for data structures and algorithms.") -> str:
