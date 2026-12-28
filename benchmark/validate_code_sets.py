@@ -144,8 +144,16 @@ def check_logic(entry: dict, problem: Problem) -> list[str]:
        -> ["the code gives the right answer on failing_input, so it does not show the bug"]
     5. Otherwise [] (a wrong answer, a crash or a timeout all show the bug).
     """
-    # TODO (Task 2)
-    raise NotImplementedError("Task 2: check_logic")
+    text = entry["failing_input"]
+    expected = reference_output(problem, text)
+    if expected is None:
+        return ["failing_input does not follow the problem's input rules"]
+    result = run_code(entry["code"], entry["language"], text, time_limit=TIME_LIMIT)
+    if result.verdict == "CE":
+        return ["the code does not compile (use kind syntax_and_logic)"]
+    if result.ok and outputs_match(result.stdout, expected):
+        return ["the code gives the right answer on failing_input, so it does not show the bug"]
+    return []
 
 
 def check_syntax_and_logic(entry: dict, problem: Problem) -> list[str]:
@@ -159,9 +167,12 @@ def check_syntax_and_logic(entry: dict, problem: Problem) -> list[str]:
     3. The repaired copy must still be wrong: return check_logic on a copy of the entry whose
        "code" is the repaired code.  Tip: {**entry, "code": entry["repaired_code"]}
     """
-    # OPTIONAL (Task 2, no marks): the line below is a stand-in so the tutor still runs.
-    # Replace it with your own code if you want to go further.
-    return ["not checked: check_syntax_and_logic is optional and not written yet"]
+    if not check_syntax(entry["code"], entry["language"]):
+        return ["the code compiles, so it has no syntax problem (use kind logic)"]
+    ok, reason = verify_repair(entry["code"], entry["repaired_code"], entry["syntax_lines"], entry["language"])
+    if not ok:
+        return [f"the repaired copy is not a fair repair: {reason}"]
+    return check_logic(dict(entry, code=entry["repaired_code"]), problem)
 
 
 def check_slow(entry: dict, problem: Problem) -> list[str]:
@@ -177,9 +188,17 @@ def check_slow(entry: dict, problem: Problem) -> list[str]:
        must give "TLE", otherwise -> ["the code finished within the time limit; make big_n bigger"]
     4. Otherwise [].
     """
-    # OPTIONAL (Task 2, no marks): the line below is a stand-in so the tutor still runs.
-    # Replace it with your own code if you want to go further.
-    return ["not checked: check_slow is optional and not written yet"]
+    for text in random_inputs(problem, SMALL_TESTS):
+        expected = reference_output(problem, text)
+        result = run_code(entry["code"], entry["language"], text, TIME_LIMIT)
+        if not result.ok or expected is None or not outputs_match(result.stdout, expected):
+            return ["the code gives a wrong answer on a small input, so it is a logic bug, not only slow"]
+    text = big_input(problem, entry["big_n"])
+    if not run_code(problem.correct, "python", text, TIME_LIMIT).ok:
+        return ["big_n is too big: even the reference is too slow"]
+    if run_code(entry["code"], entry["language"], text, TIME_LIMIT).verdict != "TLE":
+        return ["the code finished within the time limit; make big_n bigger"]
+    return []
 
 
 def check_correct(entry: dict, problem: Problem) -> list[str]:
@@ -191,8 +210,14 @@ def check_correct(entry: dict, problem: Problem) -> list[str]:
     -> [f"the code is wrong on this input:\\n{text}"]   (the input helps the author fix it)
     Otherwise [].
     """
-    # TODO (Task 2)
-    raise NotImplementedError("Task 2: check_correct")
+    texts = [s["input"] for s in problem.samples]
+    texts.extend(random_inputs(problem, RANDOM_TESTS))
+    for text in texts:
+        expected = reference_output(problem, text)
+        result = run_code(entry["code"], entry["language"], text, time_limit=TIME_LIMIT)
+        if not result.ok or expected is None or not outputs_match(result.stdout, expected):
+            return [f"the code is wrong on this input:\n{text}"]
+    return []
 
 
 # ----------------------------------------------------------------------------
